@@ -1,0 +1,13 @@
+[Unit]
+Description=Starts a Windows VM for each Jenkins build that needs one
+After=network-online.target k3s.service virtqemud.socket virtnetworkd.socket
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/win-agent-scaler.env
+ExecStart=/usr/bin/python3 /opt/win-agent-scaler/win-agent-scaler.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

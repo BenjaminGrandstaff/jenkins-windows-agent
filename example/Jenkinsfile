@@ -1,0 +1,21 @@
+// Builds the example on Windows twice at once, Release and Debug. Each stage asks for the
+// "windows" label, so each gets its own new VM, which is deleted after the stage.
+pipeline {
+  agent none
+  options { timeout(time: 1, unit: 'HOURS') }
+  stages {
+    stage('Windows') {
+      parallel {
+        stage('Release') {
+          agent { label 'windows' }
+          steps { dir('example') { bat 'call build.bat Release' } }
+          post { success { archiveArtifacts artifacts: 'example/build/Release/hello.exe' } }
+        }
+        stage('Debug') {
+          agent { label 'windows' }
+          steps { dir('example') { bat 'call build.bat Debug' } }
+        }
+      }
+    }
+  }
+}
