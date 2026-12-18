@@ -1,0 +1,13 @@
+
+module virtqemud_client_proc 1.0;
+
+require {
+	type virtqemud_t;
+	type unconfined_service_t;
+	class dir search;
+	class file { open read };
+}
+
+#============= virtqemud_t ==============
+allow virtqemud_t unconfined_service_t:dir search;
+allow virtqemud_t unconfined_service_t:file { open read };
