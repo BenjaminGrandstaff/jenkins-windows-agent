@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Installs Windows 11 with no questions, then runs provision.ps1 from the same CD at the
-  first logon. build-base-image.sh replaces @@PASSWORD@@ with a random password.
+  first logon. build-base-image.sh fills in @@EDITION@@ (an image name in the ISO),
+  @@PRODUCT_KEY@@ (empty for evaluation ISOs) and @@PASSWORD@@ (random).
 -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="windowsPE">
@@ -33,11 +34,12 @@
         <OSImage>
           <InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo>
           <InstallFrom>
-            <MetaData wcm:action="add"><Key>/IMAGE/INDEX</Key><Value>1</Value></MetaData>
+            <MetaData wcm:action="add"><Key>/IMAGE/NAME</Key><Value>@@EDITION@@</Value></MetaData>
           </InstallFrom>
         </OSImage>
       </ImageInstall>
       <UserData>
+        <ProductKey><Key>@@PRODUCT_KEY@@</Key><WillShowUI>OnError</WillShowUI></ProductKey>
         <AcceptEula>true</AcceptEula>
         <FullName>Jenkins</FullName>
         <Organization>Jenkins</Organization>
@@ -55,6 +57,11 @@
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
           <Path>reg add HKLM\SYSTEM\CurrentControlSet\Control\BitLocker /v PreventDeviceEncryption /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <!-- Let Home and Pro finish setup without a Microsoft account -->
+        <RunSynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Path>reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path>
         </RunSynchronousCommand>
       </RunSynchronous>
     </component>

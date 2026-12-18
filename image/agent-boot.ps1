@@ -1,17 +1,26 @@
 # Runs at every start-up, as SYSTEM. In a build VM, connects to Jenkins as the node the
 # host created for it, runs one build, then shuts the VM down.
 #
-# The host passes the settings as SMBIOS OEM strings (virt-install --sysinfo):
-#   jenkins.url=http://jenkins.localhost/   jenkins.name=winvm-1a2b3c
-#   jenkins.secret=...                      jenkins.hosts=192.168.122.1 jenkins.localhost
+# The host passes the settings as SMBIOS OEM strings (virt-install --sysinfo), one per
+# piece: jenkins.KEY.N=PART. Windows cuts each string to 64 characters, so long values
+# such as the 64-character secret come in several pieces, joined here in order of N:
+#   jenkins.url.0=http://jenkins.localhost/   jenkins.name.0=winvm-1a2b3c
+#   jenkins.secret.0=...  jenkins.secret.1=...  jenkins.hosts.0=192.168.122.1 jenkins.localhost
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $dir = 'C:\jenkins-agent'
 Start-Transcript -Path "$dir\boot.log" -Append
 
-$cfg = @{}
+$parts = @{}
 foreach ($s in (Get-CimInstance Win32_ComputerSystem).OEMStringArray) {
-    if ($s -match '^jenkins\.([a-z]+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2] }
+    if ($s -match '^jenkins\.([a-z]+)\.(\d+)=(.*)$') {
+        if (-not $parts[$Matches[1]]) { $parts[$Matches[1]] = @{} }
+        $parts[$Matches[1]][[int]$Matches[2]] = $Matches[3]
+    }
+}
+$cfg = @{}
+foreach ($key in $parts.Keys) {
+    $cfg[$key] = -join ($parts[$key].GetEnumerator() | Sort-Object Name | ForEach-Object Value)
 }
 if (-not ($cfg.url -and $cfg.name -and $cfg.secret)) {
     Write-Host 'No Jenkins settings from the host, so this is not a build VM. Nothing to do.'

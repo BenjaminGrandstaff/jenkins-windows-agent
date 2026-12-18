@@ -4,6 +4,9 @@
 #
 #   ./build-base-image.sh ~/Downloads/Win11_Enterprise_Eval.iso
 #
+# Installs the evaluation edition if the ISO has one, else Windows 11 Pro; set
+# WINDOWS_EDITION (and WINDOWS_PRODUCT_KEY) to choose.
+#
 # Unattended; takes about an hour. To watch:
 #   virt-manager --connect qemu:///system --show-domain-console win-jenkins-base
 set -euo pipefail
@@ -33,7 +36,49 @@ if virsh dominfo "$name" >/dev/null 2>&1; then
 fi
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'sudo umount -q "$work/iso" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+# Pick the edition to install: WINDOWS_EDITION if set, else an evaluation edition, else
+# Pro. Evaluation editions need no key. For others, WINDOWS_PRODUCT_KEY, or for Pro,
+# Microsoft's generic install key, which installs Windows without activating it.
+mkdir "$work/iso"
+sudo mount -o loop,ro "$iso" "$work/iso"
+mapfile -t editions < <(sudo python3 - "$work"/iso/sources/install.* <<'EOF'
+import re, struct, sys
+with open(sys.argv[1], "rb") as f:
+    header = f.read(0x60)              # WIM header: the XML's size at 0x48, offset at 0x50
+    size = int.from_bytes(header[0x48:0x4F], "little")
+    f.seek(struct.unpack("<Q", header[0x50:0x58])[0])
+    xml = f.read(size).decode("utf-16-le", errors="ignore")
+for name in re.findall(r"<IMAGE INDEX=\"\d+\">.*?<NAME>(.*?)</NAME>", xml, re.S):
+    print(name)
+EOF
+)
+sudo umount "$work/iso"
+edition=${WINDOWS_EDITION:-}
+if [ -z "$edition" ]; then
+  for e in "${editions[@]}"; do [[ $e == *Evaluation* ]] && { edition=$e; break; }; done
+fi
+if [ -z "$edition" ]; then
+  for e in "${editions[@]}"; do [[ $e == "Windows 11 Pro" ]] && { edition=$e; break; }; done
+fi
+if [ -z "$edition" ] || ! printf '%s\n' "${editions[@]}" | grep -qxF "$edition"; then
+  echo "Choose an edition with WINDOWS_EDITION=... ; the ISO has:" >&2
+  printf '  %s\n' "${editions[@]}" >&2
+  exit 1
+fi
+if [[ $edition == *Evaluation* ]]; then
+  product_key=""
+elif [ -n "${WINDOWS_PRODUCT_KEY:-}" ]; then
+  product_key=$WINDOWS_PRODUCT_KEY
+elif [ "$edition" = "Windows 11 Pro" ]; then
+  product_key=VK7JG-NPHTM-C97JM-9MPGT-3V66T   # generic: installs, does not activate
+  echo "Note: installing Windows 11 Pro without activation (no WINDOWS_PRODUCT_KEY given)."
+else
+  echo "$edition needs a key: set WINDOWS_PRODUCT_KEY." >&2
+  exit 1
+fi
+echo "Edition: $edition"
 
 # Password of the "builder" account, for logging in at the VM's console if needed
 password=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)
@@ -41,7 +86,8 @@ install -d -m 700 ~/.config/jenkins-windows-agent
 (umask 077; printf '%s\n' "$password" > ~/.config/jenkins-windows-agent/builder-password)
 
 mkdir "$work/cd"
-sed "s/@@PASSWORD@@/$password/g" "$here/image/autounattend.xml" > "$work/cd/autounattend.xml"
+sed -e "s/@@PASSWORD@@/$password/g" -e "s/@@PRODUCT_KEY@@/$product_key/g" \
+    -e "s|@@EDITION@@|$edition|g" "$here/image/autounattend.xml" > "$work/cd/autounattend.xml"
 cp "$here/image/provision.ps1" "$here/image/agent-boot.ps1" "$work/cd/"
 xorriso -as mkisofs -quiet -J -R -V UNATTEND -o "$work/unattend.iso" "$work/cd"
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Gives each Jenkins build that needs a Windows agent its own new VM, like Kubernetes pods.
 
-Every few seconds it looks at the Jenkins queue. For each build waiting for the label,
+It asks Jenkins for the length of its queue every IDLE_POLL_SECONDS; that is one light
+request. Only while something is queued or a VM exists does it do the full check every
+POLL_SECONDS, which runs a script in Jenkins and lists the VMs. For each build waiting for the label,
 it creates a Jenkins node and a VM whose disk is a thin copy of the base image, and the
 VM connects to Jenkins as that node. Once the node's build is done, it deletes both.
 It starts only as many VMs as MAX_VMS and the free memory allow; other builds wait.
@@ -51,7 +53,9 @@ VM_VCPUS = int(setting("VM_VCPUS", "4"))
 RESERVE_MEMORY_MB = int(setting("RESERVE_MEMORY_MB", "8192"))
 BOOT_TIMEOUT = int(setting("BOOT_TIMEOUT_SECONDS", "900"))
 IDLE_TIMEOUT = int(setting("IDLE_TIMEOUT_SECONDS", "300"))
-POLL_SECONDS = int(setting("POLL_SECONDS", "5"))
+POLL_SECONDS = int(setting("POLL_SECONDS", "5"))              # while busy
+IDLE_POLL_SECONDS = int(setting("IDLE_POLL_SECONDS", "10"))    # while nothing is happening
+FULL_CHECK_SECONDS = 60      # a full check at least this often, to clean up after crashes
 LIBVIRT = "qemu:///system"
 
 
@@ -128,6 +132,19 @@ class Jenkins:
         with self.opener.open(request, timeout=30) as response:
             return response.read().decode()
 
+    def queue_length(self):
+        """Builds waiting in Jenkins, for any label: a cheap REST call."""
+        for attempt in (1, 2):
+            try:
+                if self.auth is None:
+                    self._login()
+                return len(json.loads(self._request("queue/api/json?tree=items[id]"))["items"])
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403) and attempt == 1:
+                    self.auth = None
+                    continue
+                raise
+
     def run(self, script, **variables):
         header = "".join(f"def {k} = {groovy_str(v)}\n" for k, v in variables.items())
         data = urllib.parse.urlencode({"script": header + script}).encode()
@@ -171,13 +188,24 @@ def list_vms():
             for n in names if n.startswith(PREFIX + "-")}
 
 
+def oem_strings(name, secret):
+    """The VM's settings as SMBIOS OEM strings, which Windows cuts to 64 characters: so
+    each value goes in pieces, jenkins.KEY.N=PART, that agent-boot.ps1 joins."""
+    values = {"url": AGENT_JENKINS_URL, "name": name, "secret": secret, "hosts": AGENT_HOSTS}
+    strings = []
+    for key, value in values.items():
+        size = 64 - len(f"jenkins.{key}.99=")
+        for n, start in enumerate(range(0, max(len(value), 1), size)):
+            strings.append(f"jenkins.{key}.{n}={value[start:start + size]}")
+    return strings
+
+
 def start_vm(name, secret):
     disk = CLONE_DIR / f"{name}.qcow2"
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2",
                     "-b", str(BASE_IMAGE), str(disk)], check=True)
-    oem = [f"jenkins.url={AGENT_JENKINS_URL}", f"jenkins.name={name}",
-           f"jenkins.secret={secret}", f"jenkins.hosts={AGENT_HOSTS}"]
-    sysinfo = ",".join(f"oemStrings.entry{i}={v.replace(',', ',,')}" for i, v in enumerate(oem))
+    sysinfo = ",".join(f"oemStrings.entry{i}={v.replace(',', ',,')}"
+                       for i, v in enumerate(oem_strings(name, secret)))
     subprocess.run([
         "virt-install", "--connect", LIBVIRT, "--name", name, "--osinfo", "win11",
         "--memory", str(VM_MEMORY_MB), "--vcpus", str(VM_VCPUS), "--cpu", "host-passthrough",
@@ -212,6 +240,7 @@ class Scaler:
         self.jenkins = Jenkins()
         self.started = {}          # name -> time this process saw it first
         self.last_note = None
+        self.last_full_check = 0.0
 
     def note(self, message):
         """Log a message only when it changes, to keep the journal readable."""
@@ -295,11 +324,17 @@ class Scaler:
         log(f"Watching {JENKINS_URL} for builds labelled '{LABEL}' "
             f"(up to {MAX_VMS} VMs of {VM_VCPUS} CPUs and {VM_MEMORY_MB} MB)")
         while True:
+            busy = True
             try:
-                self.tick()
+                # Skip the full check while nothing is queued and no VM exists
+                busy = (bool(self.started) or self.jenkins.queue_length() > 0
+                        or time.time() - self.last_full_check >= FULL_CHECK_SECONDS)
+                if busy:
+                    self.last_full_check = time.time()
+                    self.tick()
             except Exception as e:          # keep going; Jenkins may be restarting
                 self.note(f"Error: {e}")
-            time.sleep(POLL_SECONDS)
+            time.sleep(POLL_SECONDS if busy else IDLE_POLL_SECONDS)
 
 
 def main():
