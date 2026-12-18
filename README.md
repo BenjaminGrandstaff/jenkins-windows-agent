@@ -5,10 +5,17 @@ Templates, not yet tested. Edit the values marked `EDIT` in each file first.
 1. **Create the VM (Fedora host):** download a Windows ISO to the path set in
    `1-create-vm.sh`, then run `./1-create-vm.sh`. If the VM shuts off at the
    first reboot during Windows setup, start it again in virt-manager.
-2. **Open the Jenkins port**, only if Jenkins runs on this same host:
+2. **Open the Jenkins port**, only if Jenkins runs on this same host. Use port 80
+   when Jenkins runs in k3s from `k3s-jenkins`, or 8080 for a plain install:
 
-       sudo firewall-cmd --permanent --zone=libvirt --add-port=8080/tcp
+       sudo firewall-cmd --permanent --zone=libvirt --add-port=80/tcp
        sudo firewall-cmd --reload
+
+   With `k3s-jenkins`, Jenkins answers only to the name `jenkins.localhost`. Inside
+   the VM, point that name at the host, then pass
+   `-JenkinsUrl http://jenkins.localhost/` to `3-install-agent.ps1`:
+
+       Add-Content C:\Windows\System32\drivers\etc\hosts "`n192.168.122.1 jenkins.localhost"
 
 3. **Add the node in Jenkins:** Manage Jenkins > Nodes > New Node > Permanent Agent
    - Name: `win-jenkins`

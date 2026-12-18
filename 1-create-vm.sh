@@ -12,7 +12,13 @@ DISK_GB="${DISK_GB:-120}"
 # ------------------------------------------------------------
 
 sudo dnf install -y @virtualization
-sudo systemctl enable --now libvirtd
+# Fedora runs libvirt as separate services (virtqemud and others); the older libvirtd
+# conflicts with them, so start it only where those are not in use.
+if systemctl is-enabled -q virtqemud.socket 2>/dev/null; then
+  sudo systemctl start virtqemud.socket virtnetworkd.socket
+else
+  sudo systemctl enable --now libvirtd
+fi
 
 if ! sudo test -f "$ISO"; then
   echo "Windows ISO not found: $ISO" >&2
